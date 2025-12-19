@@ -4,11 +4,19 @@ A Discord bot for finding profitable Warframe Prime set flips using warframe.mar
 """
 
 import os
+import logging
 import discord
 from discord import app_commands
 from dotenv import load_dotenv
 from market_api import WarframeMarketAPI
 from profit_calculator import ProfitCalculator
+
+# Set up logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 # Load environment variables
 load_dotenv()
@@ -34,6 +42,8 @@ profit_calc = ProfitCalculator(market_api)
 async def on_ready():
     """Event handler for when the bot is ready"""
     await tree.sync()
+    logger.info(f'Bot is ready! Logged in as {client.user.name} (ID: {client.user.id})')
+    logger.info(f'Connected to {len(client.guilds)} guild(s)')
     print(f'Bot is ready! Logged in as {client.user.name} (ID: {client.user.id})')
     print(f'Connected to {len(client.guilds)} guild(s)')
     print('------')
@@ -84,9 +94,11 @@ async def primeflips(interaction: discord.Interaction):
 def main():
     """Main function to run the bot"""
     if not DISCORD_TOKEN:
+        logger.error("DISCORD_TOKEN not found. Please check your .env file.")
         print("Error: DISCORD_TOKEN not found. Please check your .env file.")
         return
     
+    logger.info("Starting PrimeBroker bot...")
     print("Starting PrimeBroker bot...")
     client.run(DISCORD_TOKEN)
 

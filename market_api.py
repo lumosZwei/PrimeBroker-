@@ -4,7 +4,11 @@ Handles all interactions with the warframe.market API
 """
 
 import aiohttp
+import logging
 from typing import List, Dict, Optional
+
+# Set up logging
+logger = logging.getLogger(__name__)
 
 
 class WarframeMarketAPI:
@@ -50,10 +54,10 @@ class WarframeMarketAPI:
                         data = await response.json()
                         return data.get('payload', {})
                     else:
-                        print(f"Error fetching orders for {item_url_name}: HTTP {response.status}")
+                        logger.error(f"Error fetching orders for {item_url_name}: HTTP {response.status}")
                         return None
         except Exception as e:
-            print(f"Exception fetching orders for {item_url_name}: {e}")
+            logger.exception(f"Exception fetching orders for {item_url_name}: {e}")
             return None
     
     async def get_all_items(self) -> Optional[List[Dict]]:
@@ -72,10 +76,10 @@ class WarframeMarketAPI:
                         data = await response.json()
                         return data.get('payload', {}).get('items', [])
                     else:
-                        print(f"Error fetching items list: HTTP {response.status}")
+                        logger.error(f"Error fetching items list: HTTP {response.status}")
                         return None
         except Exception as e:
-            print(f"Exception fetching items list: {e}")
+            logger.exception(f"Exception fetching items list: {e}")
             return None
     
     def get_lowest_sell_price(self, orders_data: Dict) -> Optional[int]:
