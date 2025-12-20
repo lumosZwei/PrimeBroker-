@@ -37,12 +37,14 @@ class ProfitCalculator:
         Returns:
             Dictionary with profit analysis or None if calculation failed
         """
-        # Get set price
+        # Get set price (prefer highest buy to model a quick flip; fallback to lowest sell)
         set_orders = await self.market_api.get_item_orders(set_name)
         if not set_orders:
             return None
         
-        set_sell_price = self.market_api.get_lowest_sell_price(set_orders)
+        set_sell_price = self.market_api.get_highest_buy_price(set_orders)
+        if set_sell_price is None:
+            set_sell_price = self.market_api.get_lowest_sell_price(set_orders)
         if set_sell_price is None:
             return None
         

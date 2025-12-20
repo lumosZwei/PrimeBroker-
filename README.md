@@ -72,6 +72,15 @@ Connected to X guild(s)
 ------
 ```
 
+### Privileged Gateway Intents
+
+If you see `discord.errors.PrivilegedIntentsRequired`, your bot is requesting privileged intents that aren’t enabled in the Developer Portal.
+
+- For slash-commands only, you do NOT need `Message Content` intent. The project disables it in `bot.py` to avoid the error.
+- If you want to enable it (e.g., for reading regular messages), go to your app’s page → Bot → Privileged Gateway Intents → enable **MESSAGE CONTENT INTENT**, then restart the bot.
+
+> Note: Presence/Members intents are also privileged; only enable what you need.
+
 ### Available Commands
 
 - `/ping` - Check if the bot is responsive and view latency

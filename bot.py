@@ -4,6 +4,7 @@ A Discord bot for finding profitable Warframe Prime set flips using warframe.mar
 """
 
 import os
+import asyncio
 import logging
 import discord
 from discord import app_commands
@@ -29,7 +30,12 @@ if not DISCORD_TOKEN:
 
 # Initialize Discord client with intents
 intents = discord.Intents.default()
-intents.message_content = True
+"""
+For slash-commands only, the Message Content intent is not required.
+Keeping it disabled avoids the PrivilegedIntentsRequired error unless you
+explicitly enable the intent in the Discord Developer Portal.
+"""
+intents.message_content = False
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 
@@ -41,7 +47,22 @@ profit_calc = ProfitCalculator(market_api)
 @client.event
 async def on_ready():
     """Event handler for when the bot is ready"""
-    await tree.sync()
+    # Sync globally and per guild to ensure new commands (e.g., /weaponflips) appear quickly
+    try:
+        global_sync = await tree.sync()
+        logger.info(f"Global sync ok, {len(global_sync)} commands")
+    except Exception as exc:
+        logger.warning(f"Global sync failed: {exc}")
+
+    for guild in client.guilds:
+        try:
+            # Ensure globals are available instantly in this guild
+            tree.copy_global_to(guild=guild)
+            guild_sync = await tree.sync(guild=guild)
+            logger.info(f"Synced commands for guild {guild.name} ({guild.id}), {len(guild_sync)} commands")
+        except Exception as exc:
+            logger.warning(f"Failed to sync commands for guild {guild.name} ({guild.id}): {exc}")
+
     logger.info(f'Bot is ready! Logged in as {client.user.name} (ID: {client.user.id})')
     logger.info(f'Connected to {len(client.guilds)} guild(s)')
     print(f'Bot is ready! Logged in as {client.user.name} (ID: {client.user.id})')
@@ -62,32 +83,238 @@ async def ping(interaction: discord.Interaction):
 @tree.command(name="primeflips", description="Find profitable Prime set flips")
 async def primeflips(interaction: discord.Interaction):
     """
-    Command to find profitable Prime set flips
-    This is a stub implementation that will be expanded later
+    Compare all Prime Warframe sets and return the best flip
     """
     await interaction.response.defer(thinking=True)
     
-    # Stub implementation - to be completed
+    # Fetch all items from warframe.market v2
+    items = await market_api.get_all_items()
+    using_fallback = False
+    if not items:
+        # Fallback: curated list of Prime Warframe sets (tradeable)
+        using_fallback = True
+        warframe_prime_sets = [
+            'ash_prime_set', 'atlas_prime_set', 'banshee_prime_set', 'chroma_prime_set',
+            'ember_prime_set', 'equinox_prime_set', 'frost_prime_set', 'gara_prime_set',
+            'garuda_prime_set', 'harrow_prime_set', 'hydroid_prime_set', 'inaros_prime_set',
+            'ivara_prime_set', 'khora_prime_set', 'limbo_prime_set', 'loki_prime_set',
+            'mag_prime_set', 'mesa_prime_set', 'mirage_prime_set', 'nekros_prime_set',
+            'nezha_prime_set', 'nidus_prime_set', 'nova_prime_set', 'nyx_prime_set',
+            'oberon_prime_set', 'octavia_prime_set', 'revenant_prime_set', 'rhino_prime_set',
+            'saryn_prime_set', 'trinity_prime_set', 'valkyr_prime_set', 'volt_prime_set',
+            'wisp_prime_set', 'wukong_prime_set', 'zephyr_prime_set'
+        ]
+    else:
+        # Filter to Prime Warframe sets (use slug/urlName, tags if present)
+        warframe_prime_sets = []
+        for it in items:
+            slug = it.get('urlName') or it.get('slug') or it.get('url_name', '')
+            tags = it.get('tags') or []
+            if slug.endswith('_prime_set'):
+                if isinstance(tags, list):
+                    if 'warframe' in tags:
+                        warframe_prime_sets.append(slug)
+                else:
+                    warframe_prime_sets.append(slug)
+
+    # warframe_prime_sets already determined from items or fallback above
+
+    if not warframe_prime_sets:
+        await interaction.followup.send("❌ Keine Prime Warframe Sets gefunden.")
+        return
+
+    # Limit set count to avoid long waits when API blocks
+    warframe_prime_sets = warframe_prime_sets[:15]
+
+    # Build prime sets with parts from v2 set endpoint; fallback to derived names
+    prime_sets = []
+    for set_slug in warframe_prime_sets:
+        part_slugs = []
+        set_items = await market_api.get_item_set(set_slug)
+        if set_items:
+            for entry in set_items:
+                slug = entry.get('urlName') or entry.get('slug') or entry.get('url_name')
+                if slug and slug != set_slug:
+                    part_slugs.append(slug)
+        if not part_slugs:
+            base = set_slug.replace('_set', '')
+            part_slugs = [
+                f"{base}_neuroptics",
+                f"{base}_chassis",
+                f"{base}_systems",
+                f"{base}_blueprint",
+            ]
+        prime_sets.append({
+            'set_name': set_slug,
+            'part_names': part_slugs,
+        })
+
+    # Early block detection: try first set orders quickly
+    if prime_sets:
+        probe = await market_api.get_item_orders(prime_sets[0]['set_name'])
+        if market_api.last_status_orders == 403:
+            await interaction.followup.send(
+                "❌ warframe.market blockiert die Anfragen (HTTP 403). "
+                "Versuche anderen User-Agent/IP oder warte etwas (v2 API)."
+            )
+            return
+
+    # Calculate best flips (top 1, but compute more to be robust)
+    try:
+        results = await profit_calc.find_best_flips(prime_sets, top_n=5)
+    except Exception:
+        await interaction.followup.send("❌ Fehler bei der Gewinnberechnung.")
+        return
+
+    if not results:
+        if market_api.last_status_orders == 403 or market_api.last_status_items == 403:
+            await interaction.followup.send(
+                "❌ warframe.market blockiert die Anfragen (HTTP 403). "
+                "Versuche einen anderen User-Agent (WFM_USER_AGENT in .env), VPN/andere IP oder warte ein paar Minuten."
+            )
+        else:
+            await interaction.followup.send("ℹ️ Keine profitablen Flips gefunden.")
+        return
+
+    best = results[0]
+
+    # Build response embed
+    pretty_set_name = best['set_name'].replace('_', ' ').title()
     embed = discord.Embed(
-        title="🔍 Prime Flip Analysis",
-        description="Analyzing warframe.market for profitable Prime set flips...",
-        color=discord.Color.blue()
+        title="🔍 Beste Prime Warframe Set Flip",
+        description=(
+            "Top-Ergebnis basierend auf warframe.market"
+            + (" • Fallback-Liste verwendet" if using_fallback else "")
+        ),
+        color=discord.Color.green()
     )
-    
-    embed.add_field(
-        name="Status",
-        value="⚠️ This feature is currently under development.",
-        inline=False
+    embed.add_field(name="Set", value=pretty_set_name, inline=False)
+    embed.add_field(name="Setpreis", value=f"{best['set_sell_price']}p")
+    embed.add_field(name="Teilekosten", value=f"{best['parts_buy_cost']}p")
+    embed.add_field(name="Gewinn", value=f"{best['profit']:+d}p ({best['profit_percentage']:+.1f}%)")
+
+    parts_lines = "\n".join(
+        [f"• {p['name'].replace('_', ' ').title()}: {p['price']}p" for p in best['part_details']]
     )
-    
-    embed.add_field(
-        name="Coming Soon",
-        value="• Prime set vs parts price comparison\n• Profit margin calculations\n• Top flip recommendations",
-        inline=False
+    embed.add_field(name="Teilepreise", value=parts_lines, inline=False)
+    embed.set_footer(text="Daten: warframe.market • Plattform: PC")
+
+    await interaction.followup.send(embed=embed)
+
+
+@tree.command(name="weaponflips", description="Finde profitable Prime Waffen Set Flips")
+async def weaponflips(interaction: discord.Interaction):
+    """
+    Vergleicht Prime Waffen Sets (Primary/Secondary/Melee) und gibt den besten Flip zurück.
+    """
+    await interaction.response.defer(thinking=True)
+
+    items = await market_api.get_all_items()
+    using_fallback = False
+    if not items:
+        using_fallback = True
+        weapon_prime_sets = [
+            'akbolto_prime_set', 'akjagara_prime_set', 'aklex_prime_set', 'akstiletto_prime_set',
+            'akvasto_prime_set', 'akzani_prime_set', 'ballistica_prime_set', 'boar_prime_set',
+            'boltor_prime_set', 'braton_prime_set', 'burston_prime_set', 'cernos_prime_set',
+            'dakra_prime_set', 'dual_cleavers_prime_set', 'euphona_prime_set', 'fang_prime_set',
+            'galatine_prime_set', 'gram_prime_set', 'hikou_prime_set', 'kavasa_prime_set',
+            'latron_prime_set', 'lex_prime_set', 'nami_skyla_prime_set', 'nikana_prime_set',
+            'orthos_prime_set', 'pandero_prime_set', 'paris_prime_set', 'primed_chamber',
+            'reaper_prime_set', 'rubico_prime_set', 'scindo_prime_set', 'sicarus_prime_set',
+            'soma_prime_set', 'spira_prime_set', 'stradavar_prime_set', 'sybaris_prime_set',
+            'tigris_prime_set', 'tipedo_prime_set', 'vectis_prime_set', 'vasto_prime_set',
+            'volt_prime_set', 'zhuge_prime_set', 'zylok_prime_set'
+        ]
+    else:
+        weapon_prime_sets = []
+        for it in items:
+            slug = it.get('urlName') or it.get('slug') or it.get('url_name', '')
+            tags = it.get('tags') or []
+            if not slug.endswith('_prime_set'):
+                continue
+            if isinstance(tags, list) and 'warframe' in tags:
+                continue
+            if isinstance(tags, list) and any(t in tags for t in ['primary', 'secondary', 'melee', 'archgun', 'archweapon']):
+                weapon_prime_sets.append(slug)
+
+    if not weapon_prime_sets:
+        await interaction.followup.send("❌ Keine Prime Waffen Sets gefunden.")
+        return
+
+    weapon_prime_sets = weapon_prime_sets[:15]
+
+    prime_sets = []
+    for set_slug in weapon_prime_sets:
+        part_slugs = []
+        set_items = await market_api.get_item_set(set_slug)
+        if set_items:
+            for entry in set_items:
+                slug = entry.get('urlName') or entry.get('slug') or entry.get('url_name')
+                if slug and slug != set_slug:
+                    part_slugs.append(slug)
+        if not part_slugs:
+            base = set_slug.replace('_set', '')
+            fallback_parts = [
+                f"{base}_blueprint", f"{base}_barrel", f"{base}_receiver", f"{base}_stock",
+                f"{base}_blade", f"{base}_handle", f"{base}_string", f"{base}_upper_limb",
+                f"{base}_lower_limb", f"{base}_grip", f"{base}_links"
+            ]
+            # Deduplicate while preserving order
+            seen = set()
+            part_slugs = [p for p in fallback_parts if not (p in seen or seen.add(p))]
+        prime_sets.append({
+            'set_name': set_slug,
+            'part_names': part_slugs,
+        })
+
+    if prime_sets:
+        probe = await market_api.get_item_orders(prime_sets[0]['set_name'])
+        if market_api.last_status_orders == 403:
+            await interaction.followup.send(
+                "❌ warframe.market blockiert die Anfragen (HTTP 403). "
+                "Versuche anderen User-Agent/IP oder warte etwas (v2 API)."
+            )
+            return
+
+    try:
+        results = await profit_calc.find_best_flips(prime_sets, top_n=5)
+    except Exception:
+        await interaction.followup.send("❌ Fehler bei der Gewinnberechnung.")
+        return
+
+    if not results:
+        if market_api.last_status_orders == 403 or market_api.last_status_items == 403:
+            await interaction.followup.send(
+                "❌ warframe.market blockiert die Anfragen (HTTP 403). "
+                "Versuche einen anderen User-Agent (WFM_USER_AGENT in .env), VPN/andere IP oder warte ein paar Minuten."
+            )
+        else:
+            await interaction.followup.send("ℹ️ Keine profitablen Flips gefunden.")
+        return
+
+    best = results[0]
+
+    pretty_set_name = best['set_name'].replace('_', ' ').title()
+    embed = discord.Embed(
+        title="🔍 Beste Prime Waffen Set Flip",
+        description=(
+            "Top-Ergebnis basierend auf warframe.market"
+            + (" • Fallback-Liste verwendet" if using_fallback else "")
+        ),
+        color=discord.Color.gold()
     )
-    
-    embed.set_footer(text="Data from warframe.market")
-    
+    embed.add_field(name="Set", value=pretty_set_name, inline=False)
+    embed.add_field(name="Setpreis", value=f"{best['set_sell_price']}p")
+    embed.add_field(name="Teilekosten", value=f"{best['parts_buy_cost']}p")
+    embed.add_field(name="Gewinn", value=f"{best['profit']:+d}p ({best['profit_percentage']:+.1f}%)")
+
+    parts_lines = "\n".join(
+        [f"• {p['name'].replace('_', ' ').title()}: {p['price']}p" for p in best['part_details']]
+    )
+    embed.add_field(name="Teilepreise", value=parts_lines, inline=False)
+    embed.set_footer(text="Daten: warframe.market • Plattform: PC")
+
     await interaction.followup.send(embed=embed)
 
 
@@ -100,7 +327,17 @@ def main():
     
     logger.info("Starting PrimeBroker bot...")
     print("Starting PrimeBroker bot...")
-    client.run(DISCORD_TOKEN)
+    async def _run():
+        try:
+            await client.start(DISCORD_TOKEN)
+        finally:
+            if market_api._session and not market_api._session.closed:
+                await market_api._session.close()
+
+    try:
+        asyncio.run(_run())
+    except KeyboardInterrupt:
+        logger.info("PrimeBroker stopped via keyboard interrupt")
 
 
 if __name__ == "__main__":
