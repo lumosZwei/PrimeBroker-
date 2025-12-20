@@ -84,7 +84,8 @@ If you see `discord.errors.PrivilegedIntentsRequired`, your bot is requesting pr
 ### Available Commands
 
 - `/ping` - Check if the bot is responsive and view latency
-- `/primeflips` - Find profitable Prime set flips (stub implementation)
+- `/primeflips` - Find profitable Prime Warframe set flips (warframe.market v2)
+- `/weaponflips` - Find profitable Prime weapon set flips (Primary/Secondary/Melee; warframe.market v2)
 
 ## Project Structure
 
