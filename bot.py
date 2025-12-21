@@ -24,6 +24,8 @@ load_dotenv()
 
 # Bot configuration
 DISCORD_TOKEN = os.getenv('DISCORD_TOKEN')
+ALLOWED_CHANNEL_ID = os.getenv('ALLOWED_CHANNEL_ID')  # optional: numeric ID as string
+ALLOWED_CHANNEL_NAME = os.getenv('ALLOWED_CHANNEL_NAME')  # optional: channel name
 
 if not DISCORD_TOKEN:
     raise ValueError("DISCORD_TOKEN not found in environment variables. Please create a .env file.")
@@ -42,6 +44,28 @@ tree = app_commands.CommandTree(client)
 # Initialize market API and profit calculator
 market_api = WarframeMarketAPI()
 profit_calc = ProfitCalculator(market_api)
+
+
+def _is_allowed_channel(interaction: discord.Interaction) -> bool:
+    """Return True if the interaction is in the allowed channel (or no restriction set)."""
+    try:
+        if ALLOWED_CHANNEL_ID:
+            # Compare as integers to avoid type mismatch
+            return int(interaction.channel_id) == int(ALLOWED_CHANNEL_ID)
+        if ALLOWED_CHANNEL_NAME:
+            ch = interaction.channel
+            return hasattr(ch, 'name') and ch.name == ALLOWED_CHANNEL_NAME
+        return True
+    except Exception:
+        return False
+
+def _allowed_channel_hint() -> str:
+    """Human-friendly hint of the configured channel for error messages."""
+    if ALLOWED_CHANNEL_ID:
+        return f"Bitte nutze den Kanal <#{ALLOWED_CHANNEL_ID}>."
+    if ALLOWED_CHANNEL_NAME:
+        return f"Bitte nutze den Kanal #{ALLOWED_CHANNEL_NAME}."
+    return "Bitte nutze den vorgesehenen Kanal."
 
 
 @client.event
@@ -85,6 +109,13 @@ async def primeflips(interaction: discord.Interaction):
     """
     Compare all Prime Warframe sets and return the best flip
     """
+    # Restrict to allowed channel; reply ephemeral elsewhere
+    if not _is_allowed_channel(interaction):
+        await interaction.response.send_message(
+            f"❌ Dieser Befehl ist nur im Warframe-Market Kanal erlaubt. {_allowed_channel_hint()}",
+            ephemeral=True
+        )
+        return
     await interaction.response.defer(thinking=True)
     
     # Fetch all items from warframe.market v2
@@ -207,6 +238,13 @@ async def weaponflips(interaction: discord.Interaction):
     """
     Vergleicht Prime Waffen Sets (Primary/Secondary/Melee) und gibt den besten Flip zurück.
     """
+    # Restrict to allowed channel; reply ephemeral elsewhere
+    if not _is_allowed_channel(interaction):
+        await interaction.response.send_message(
+            f"❌ Dieser Befehl ist nur im Warframe-Market Kanal erlaubt. {_allowed_channel_hint()}",
+            ephemeral=True
+        )
+        return
     await interaction.response.defer(thinking=True)
 
     items = await market_api.get_all_items()

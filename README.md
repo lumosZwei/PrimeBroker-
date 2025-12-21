@@ -87,6 +87,24 @@ If you see `discord.errors.PrivilegedIntentsRequired`, your bot is requesting pr
 - `/primeflips` - Find profitable Prime Warframe set flips (warframe.market v2)
 - `/weaponflips` - Find profitable Prime weapon set flips (Primary/Secondary/Melee; warframe.market v2)
 
+### Restrict Bot to a Specific Channel
+
+If you want the bot to only respond in one channel (e.g., `warframe-market💸`), set one of these environment variables:
+
+- `ALLOWED_CHANNEL_ID`: The numeric channel ID (preferred). Example: `123456789012345678`
+- `ALLOWED_CHANNEL_NAME`: The channel name (fallback). Example: `warframe-market💸`
+
+How to get a channel ID:
+
+1. In Discord, enable Developer Mode (User Settings → Advanced → Developer Mode).
+2. Right-click the target channel → Copy Channel ID.
+3. Put the value into `.env` as `ALLOWED_CHANNEL_ID`.
+
+Behavior:
+
+- In other channels, the bot will send an ephemeral message only visible to the user, asking to use the allowed channel.
+- In the allowed channel, commands run normally and post results there.
+
 ## Project Structure
 
 ```
