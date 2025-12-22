@@ -194,6 +194,23 @@ class WarframeMarketAPI:
             return None
         return min(order.get('platinum') for order in sell_orders if order.get('platinum') is not None)
     
+    def get_highest_sell_price(self, orders_data: Dict) -> Optional[int]:
+        """
+        Extract the highest sell price from orders data
+        
+        Args:
+            orders_data: Order data from get_item_orders()
+        
+        Returns:
+            Highest sell price in platinum or None if not found
+        """
+        if not orders_data:
+            return None
+        sell_orders = orders_data.get('sell') or []
+        if not sell_orders:
+            return None
+        return max(order.get('platinum') for order in sell_orders if order.get('platinum') is not None)
+    
     def get_highest_buy_price(self, orders_data: Dict) -> Optional[int]:
         """
         Extract the highest buy price from orders data
