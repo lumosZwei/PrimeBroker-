@@ -46,6 +46,101 @@ market_api = WarframeMarketAPI()
 profit_calc = ProfitCalculator(market_api)
 
 
+async def _build_part_slugs_with_qty(set_slug: str) -> list:
+    """Return part slugs expanded by required quantity using v2 blueprint/set endpoints."""
+    part_slugs = []
+
+    # Try v2 blueprint endpoint first (has accurate quantities)
+    blueprint = await market_api.get_item_blueprint(set_slug)
+    if blueprint:
+        logger.info(f"Processing {set_slug} via blueprint")
+        
+        # Try multiple possible field names for components list
+        components = (
+            blueprint.get('components')
+            or blueprint.get('parts')
+            or blueprint.get('componentsList')
+            or blueprint.get('components_list')
+            or []
+        )
+        
+        for comp in components:
+            # Component can have 'item', 'urlName', etc.
+            slug = (
+                comp.get('item')
+                or comp.get('urlName')
+                or comp.get('url_name')
+                or comp.get('slug')
+            )
+            if not slug or slug == set_slug:
+                continue
+            
+            # Try multiple possible field names for quantity
+            qty = (
+                comp.get('quantity')
+                or comp.get('count')
+                or comp.get('quantity_for_set')
+                or comp.get('quantityForSet')
+                or 1
+            )
+            try:
+                qty = int(qty)
+            except Exception:
+                qty = 1
+            
+            # Debug: log quantities >1 to verify API data
+            if qty > 1:
+                logger.info(f"Blueprint {set_slug}: {slug} x{qty}")
+            
+            part_slugs.extend([slug] * max(1, qty))
+
+    # Fallback: v2 set endpoint if blueprint not available
+    if not part_slugs:
+        set_items = await market_api.get_item_set(set_slug)
+        if set_items:
+            logger.info(f"Processing {set_slug} via set endpoint")
+            for entry in set_items:
+                slug = entry.get('urlName') or entry.get('slug') or entry.get('url_name')
+                if not slug or slug == set_slug:
+                    continue
+                qty = (
+                    entry.get('quantityInSet')
+                    or entry.get('quantityForSet')
+                    or entry.get('quantity_for_set')
+                    or entry.get('quantity')
+                    or 1
+                )
+                try:
+                    qty = int(qty)
+                except Exception:
+                    qty = 1
+                
+                if qty > 1:
+                    logger.info(f"Set {set_slug}: {slug} x{qty}")
+                
+                part_slugs.extend([slug] * max(1, qty))
+
+    # Final fallback: derive common blueprint/body parts if API returns nothing
+    if not part_slugs:
+        logger.warning(f"No parts found via API for {set_slug}, using generic fallback")
+        base = set_slug.replace('_set', '')
+        part_slugs = [
+            f"{base}_blueprint",
+            f"{base}_neuroptics",
+            f"{base}_chassis",
+            f"{base}_systems",
+            f"{base}_barrel",
+            f"{base}_receiver",
+            f"{base}_stock",
+            f"{base}_blade",
+            f"{base}_handle",
+        ]
+        seen = set()
+        part_slugs = [p for p in part_slugs if not (p in seen or seen.add(p))]
+
+    return part_slugs
+
+
 def _is_allowed_channel(interaction: discord.Interaction) -> bool:
     """Return True if the interaction is in the allowed channel (or no restriction set)."""
     try:
@@ -160,21 +255,7 @@ async def primeflips(interaction: discord.Interaction):
     # Build prime sets with parts from v2 set endpoint; fallback to derived names
     prime_sets = []
     for set_slug in warframe_prime_sets:
-        part_slugs = []
-        set_items = await market_api.get_item_set(set_slug)
-        if set_items:
-            for entry in set_items:
-                slug = entry.get('urlName') or entry.get('slug') or entry.get('url_name')
-                if slug and slug != set_slug:
-                    part_slugs.append(slug)
-        if not part_slugs:
-            base = set_slug.replace('_set', '')
-            part_slugs = [
-                f"{base}_neuroptics",
-                f"{base}_chassis",
-                f"{base}_systems",
-                f"{base}_blueprint",
-            ]
+        part_slugs = await _build_part_slugs_with_qty(set_slug)
         prime_sets.append({
             'set_name': set_slug,
             'part_names': part_slugs,
@@ -193,7 +274,11 @@ async def primeflips(interaction: discord.Interaction):
     # Calculate best flips (top 1, but compute more to be robust)
     try:
         results = await profit_calc.find_best_flips(prime_sets, top_n=5)
-    except Exception:
+    except Exception as e:
+        logger.exception(f"Error calculating flips: {e}")
+        print(f"ERROR in primeflips: {e}")
+        import traceback
+        traceback.print_exc()
         await interaction.followup.send("❌ Fehler bei der Gewinnberechnung.")
         return
 
@@ -224,9 +309,14 @@ async def primeflips(interaction: discord.Interaction):
     embed.add_field(name="Teilekosten", value=f"{best['parts_buy_cost']}p")
     embed.add_field(name="Gewinn", value=f"{best['profit']:+d}p ({best['profit_percentage']:+.1f}%)")
 
-    parts_lines = "\n".join(
-        [f"• {p['name'].replace('_', ' ').title()}: {p['price']}p" for p in best['part_details']]
-    )
+    parts_lines = "\n".join([
+        (
+            f"• {p['name'].replace('_', ' ').title()}"
+            + (f" x{p.get('quantity', 1)}" if p.get('quantity', 1) > 1 else "")
+            + f": {p['price']}p"
+        )
+        for p in best['part_details']
+    ])
     embed.add_field(name="Teilepreise", value=parts_lines, inline=False)
     embed.set_footer(text="Daten: warframe.market • Plattform: PC")
 
@@ -284,23 +374,7 @@ async def weaponflips(interaction: discord.Interaction):
 
     prime_sets = []
     for set_slug in weapon_prime_sets:
-        part_slugs = []
-        set_items = await market_api.get_item_set(set_slug)
-        if set_items:
-            for entry in set_items:
-                slug = entry.get('urlName') or entry.get('slug') or entry.get('url_name')
-                if slug and slug != set_slug:
-                    part_slugs.append(slug)
-        if not part_slugs:
-            base = set_slug.replace('_set', '')
-            fallback_parts = [
-                f"{base}_blueprint", f"{base}_barrel", f"{base}_receiver", f"{base}_stock",
-                f"{base}_blade", f"{base}_handle", f"{base}_string", f"{base}_upper_limb",
-                f"{base}_lower_limb", f"{base}_grip", f"{base}_links"
-            ]
-            # Deduplicate while preserving order
-            seen = set()
-            part_slugs = [p for p in fallback_parts if not (p in seen or seen.add(p))]
+        part_slugs = await _build_part_slugs_with_qty(set_slug)
         prime_sets.append({
             'set_name': set_slug,
             'part_names': part_slugs,
@@ -317,7 +391,11 @@ async def weaponflips(interaction: discord.Interaction):
 
     try:
         results = await profit_calc.find_best_flips(prime_sets, top_n=5)
-    except Exception:
+    except Exception as e:
+        logger.exception(f"Error calculating weapon flips: {e}")
+        print(f"ERROR in weaponflips: {e}")
+        import traceback
+        traceback.print_exc()
         await interaction.followup.send("❌ Fehler bei der Gewinnberechnung.")
         return
 
@@ -347,9 +425,14 @@ async def weaponflips(interaction: discord.Interaction):
     embed.add_field(name="Teilekosten", value=f"{best['parts_buy_cost']}p")
     embed.add_field(name="Gewinn", value=f"{best['profit']:+d}p ({best['profit_percentage']:+.1f}%)")
 
-    parts_lines = "\n".join(
-        [f"• {p['name'].replace('_', ' ').title()}: {p['price']}p" for p in best['part_details']]
-    )
+    parts_lines = "\n".join([
+        (
+            f"• {p['name'].replace('_', ' ').title()}"
+            + (f" x{p.get('quantity', 1)}" if p.get('quantity', 1) > 1 else "")
+            + f": {p['price']}p"
+        )
+        for p in best['part_details']
+    ])
     embed.add_field(name="Teilepreise", value=parts_lines, inline=False)
     embed.set_footer(text="Daten: warframe.market • Plattform: PC")
 

@@ -6,6 +6,7 @@ PrimeBroker is a lightweight Discord bot written in Python that helps Warframe p
 
 - 🏓 **Ping Command**: Check bot responsiveness and latency
 - 💰 **Prime Flips**: Compare Prime set prices with individual part prices to find profitable flips
+- 🎯 **Ingame-Only Part Costs**: Parts (Teilekosten) use only sellers who are currently ingame on warframe.market
 - 🔌 **Modular Design**: Separate modules for market API calls and profit calculations
 - 🍇 **Raspberry Pi Optimized**: Lightweight and efficient for 24/7 operation
 
@@ -131,8 +132,9 @@ Warframe Market API client module:
 - `WarframeMarketAPI`: Main API client class
 - `get_item_orders()`: Fetch buy/sell orders for items
 - `get_all_items()`: Retrieve list of all tradeable items
-- `get_lowest_sell_price()`: Extract lowest sell price from orders
-- `get_highest_buy_price()`: Extract highest buy price from orders
+- `get_lowest_sell_price(orders, allowed_statuses=None)`: Extract lowest sell price (optionally filtered by user status like `{"ingame"}`)
+- `get_highest_sell_price(orders, allowed_statuses=None)`: Extract highest sell price (optionally filtered)
+- `get_highest_buy_price(orders, allowed_statuses=None)`: Extract highest buy price (optionally filtered)
 
 ### profit_calculator.py
 Profit calculation module:
@@ -140,6 +142,10 @@ Profit calculation module:
 - `calculate_set_flip_profit()`: Calculate profit for a specific Prime set
 - `find_best_flips()`: Find top profitable flips from a list
 - `format_profit_result()`: Format profit data for display
+
+#### Notes on Online/Ingame Filtering
+- For part costs (Teilekosten), only sell orders from users with status `ingame` are considered. This better reflects realistic, quickly actionable purchase opportunities.
+- Set sell price currently uses the overall highest sell offer (unfiltered). If you want this filtered to `ingame` as well, it can be added easily.
 
 ## Development Roadmap
 

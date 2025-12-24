@@ -51,23 +51,32 @@ class ProfitCalculator:
         if set_sell_price is None:
             return None
         
-        # Get individual part prices
+        # Get individual part prices, respecting required quantities
         parts_buy_cost = 0
         part_details = []
-        
-        for part_name in part_names:
+
+        # Count how many of each part is needed (e.g., Dual Kamas needs 2 blades, 2 handles)
+        counts: Dict[str, int] = {}
+        for pname in part_names:
+            counts[pname] = counts.get(pname, 0) + 1
+
+        for part_name, qty in counts.items():
             part_orders = await self.market_api.get_item_orders(part_name)
             if not part_orders:
                 return None
-            
-            part_price = self.market_api.get_lowest_sell_price(part_orders)
-            if part_price is None:
+
+            # Only use sellers currently online ingame
+            unit_price = self.market_api.get_lowest_sell_price(part_orders, allowed_statuses={"ingame"})
+            if unit_price is None:
                 return None
-            
-            parts_buy_cost += part_price
+
+            total_price = unit_price * qty
+            parts_buy_cost += total_price
             part_details.append({
                 'name': part_name,
-                'price': part_price
+                'quantity': qty,
+                'unit_price': unit_price,
+                'price': total_price
             })
         
         # Calculate profit

@@ -67,6 +67,7 @@ class WarframeMarketAPI:
         self._cache_items: Optional[Dict] = None  # {'ts': float, 'items': List[Dict]}
         self._cache_orders: Dict[str, Dict] = {}   # item_url_name -> {'ts': float, 'payload': Dict}
         self._cache_sets: Dict[str, Dict] = {}     # set_slug -> {'ts': float, 'items': List[Dict]}
+        self._cache_blueprints: Dict[str, Dict] = {}  # item_slug -> {'ts': float, 'blueprint': Dict}
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session and not self._session.closed:
@@ -148,6 +149,8 @@ class WarframeMarketAPI:
             logger.exception(f"Exception fetching items list: {e}")
             return None
 
+
+
     async def get_item_set(self, item_slug: str) -> Optional[List[Dict]]:
         """
         Get set composition for an item (v2: /item/{slug}/set)
@@ -177,12 +180,67 @@ class WarframeMarketAPI:
             logger.exception(f"Exception fetching item set for {item_slug}: {e}")
             return None
     
-    def get_lowest_sell_price(self, orders_data: Dict) -> Optional[int]:
+    async def get_item_blueprint(self, item_slug: str) -> Optional[Dict]:
+        """
+        Get item blueprint with component quantities (v2: /items/{slug}/blueprint).
+        
+        Expected JSON structure per v2 API docs:
+        {
+            "data": {
+                "blueprint": {
+                    "components": [
+                        {"item": "dual_kamas_prime_blade", "quantity": 2},
+                        {"item": "dual_kamas_prime_handle", "quantity": 2}
+                    ]
+                }
+            }
+        }
+        or
+        {
+            "payload": {
+                "blueprint": {...}
+            }
+        }
+        
+        Returns:
+            Blueprint dict with 'components' list containing quantity info, or None if not found.
+        """
+        if self.cache_items_ttl > 0 and item_slug in self._cache_blueprints:
+            entry = self._cache_blueprints[item_slug]
+            if time.monotonic() - entry['ts'] < self.cache_items_ttl:
+                return entry['blueprint']
+
+        url = f"{self.BASE_URL}/items/{item_slug}/blueprint"
+        try:
+            session = await self._get_session()
+            await self._throttle()
+            async with session.get(url, headers=self.headers) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    # Try both v2 structure (data) and v1-style (payload)
+                    raw = data.get('data') or data.get('payload') or {}
+                    blueprint = raw.get('blueprint') or raw
+                    
+                    if self.cache_items_ttl > 0:
+                        self._cache_blueprints[item_slug] = {'ts': time.monotonic(), 'blueprint': blueprint}
+                    return blueprint
+                if response.status == 404:
+                    # blueprint not available for this item
+                    return None
+                text = await response.text()
+                logger.error(f"Error fetching blueprint for {item_slug}: HTTP {response.status} | Body: {text[:500]}")
+                return None
+        except Exception as e:
+            logger.exception(f"Exception fetching blueprint for {item_slug}: {e}")
+            return None
+    
+    def get_lowest_sell_price(self, orders_data: Dict, allowed_statuses: Optional[set] = None) -> Optional[int]:
         """
         Extract the lowest sell price from orders data
         
         Args:
             orders_data: Order data from get_item_orders()
+            allowed_statuses: Optional set of user statuses to include (e.g., {"ingame"})
         
         Returns:
             Lowest sell price in platinum or None if not found
@@ -190,6 +248,17 @@ class WarframeMarketAPI:
         if not orders_data:
             return None
         sell_orders = orders_data.get('sell') or []
+        
+        # Filter by status if specified
+        if allowed_statuses is not None:
+            try:
+                sell_orders = [
+                    o for o in sell_orders
+                    if (o.get('user') or {}).get('status') in allowed_statuses
+                ]
+            except Exception:
+                pass
+        
         if not sell_orders:
             return None
         return min(order.get('platinum') for order in sell_orders if order.get('platinum') is not None)
